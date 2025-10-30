@@ -1,0 +1,97 @@
+@startuml Architecture Diagram
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+
+title Follow-up Generator System Architecture
+
+package "Frontend A: Reviewer" {
+  component "Reviewer App\n(React + TypeScript)" as Reviewer {
+    [Mic Button\nText Input]
+    [WebSocket Client]
+  }
+}
+
+package "Frontend B: Participant" {
+  component "Participant App\n(React + TypeScript)" as Participant {
+    [WebSocket Client]
+    [Question Display]
+    [Speech Synthesis]
+  }
+}
+
+package "Backend: Node.js" {
+  component "Fastify Server" as Server {
+    [WebSocket Handler]
+    [Rate Limiter]
+    [Deduplicator]
+    [Validation]
+  }
+  
+  component "OpenAI Service" as OpenAI {
+    [Chat Completions API\nGPT-3.5-turbo]
+  }
+}
+
+database "Redis" {
+  queue "followups:stream\n(XADD/XREAD)" as FollowupStream
+  queue "questions:stream\n(XADD/XREAD)" as QuestionStream
+  storage "questions:live\n(PUB/SUB)" as QuestionsPubSub
+  storage "Rate Limits\n& Dedup Keys" as RateLimitStore
+}
+
+' Frontend to Backend WebSocket connections
+Reviewer -->|"WebSocket\nfollowup:create"| Server : Send items list
+Server -->|"WebSocket\nagent:questions"| Reviewer : Acknowledge
+Server -->|"WebSocket\nagent:questions"| Participant : Broadcast questions
+
+' Participant reconnection flow
+Participant -->|"WebSocket\nreconnect:request"| Server : Request missed messages
+Server -->|"WebSocket\nreplay:questions"| Participant : Send missed questions
+
+' Backend to Redis interactions
+Server --> FollowupStream : Store received items
+Server --> QuestionStream : Store generated questions
+Server --> QuestionsPubSub : Publish real-time questions
+Server --> RateLimitStore : Check rate limits & dedup
+
+' Redis Pub/Sub flow (backup/redundancy shown but currently direct emit used)
+QuestionsPubSub -.->|"Pub/Sub"| Server : Redis broadcasts
+
+' OpenAI integration
+Server --> OpenAI : POST /chat/completions\nwith item list
+OpenAI --> Server : Return generated questions
+
+' Speech output
+Participant -->|"Speech Synthesis API"| Participant : Speak questions aloud
+
+note right of Server
+  **WebSocket Events:**
+  • followup:create (client → server)
+  • agent:questions (server → clients)
+  • reconnect:request (client → server)
+  • replay:questions (server → client)
+end note
+
+note right of FollowupStream
+  **Redis Streams:**
+  • Store ordered follow-ups
+  • Enable replay on reconnection
+  • Use XADD for writes
+  • Use XREAD for reads
+end note
+
+note right of OpenAI
+  **System Prompt:**
+  Convert item lists into
+  2-4 polite clarifying questions
+end note
+
+legend right
+  |<#LightBlue>**Real-time WebSocket**|
+  |<#LightGreen>**Data Persistence**|
+  |<#LightYellow>**External API**|
+  |<#LightGrey>**Replay Flow**|
+endlegend
+
+@enduml
